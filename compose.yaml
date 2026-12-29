@@ -1,0 +1,28 @@
+services:
+  splitser-mcp:
+    image: ${SPLITSER_IMAGE:-ghcr.io/jeroen-meijer/splitser-mcp:latest}
+    restart: unless-stopped
+    environment:
+      SPLITSER_EMAIL: ${SPLITSER_EMAIL:-}
+      SPLITSER_PASSWORD: ${SPLITSER_PASSWORD:-}
+      SPLITSER_BASE_URL: ${SPLITSER_BASE_URL:-https://app.wiebetaaltwat.nl}
+      SPLITSER_LANG: ${SPLITSER_LANG:-nl}
+      SPLITSER_MCP_TOKEN: ${SPLITSER_MCP_TOKEN:?Required}
+      SPLITSER_MCP_HOST: ${SPLITSER_MCP_HOST:?Required}
+      SPLITSER_MCP_IP_RANGES_FILE: /config/connector-ranges.json
+    volumes:
+      - splitser-data:/data
+      - ${SPLITSER_SOCKET_DIR:?Required}:/run/splitser-mcp
+      - ${SPLITSER_IP_RANGES_FILE:?Required}:/config/connector-ranges.json:ro
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    healthcheck:
+      test: ["CMD", "/app/mcp/.venv/bin/python", "-c", "import socket; s=socket.socket(socket.AF_UNIX); s.connect('/run/splitser-mcp/mcp.sock'); s.close()"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+volumes:
+  splitser-data:

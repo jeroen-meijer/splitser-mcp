@@ -1,0 +1,67 @@
+name: Test and publish container
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test-and-publish:
+    runs-on: ubuntu-24.04-arm
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - name: Test API
+        working-directory: api
+        run: |
+          uv sync --locked
+          uv run ruff check src tests
+          uv run pytest -q -m 'not integration'
+      - name: Test MCP
+        working-directory: mcp
+        run: |
+          uv sync --locked
+          uv run ruff check src tests
+          uv run python -m unittest discover -s tests
+      - name: Build ARM64 image
+        run: docker build -t splitser-mcp:ci .
+      - name: Test container through its real socket
+        run: |
+          echo '{"prefixes":[{"ipv4Prefix":"192.0.2.0/24"}]}' > ranges-fixture.json
+          docker run -d --name splitser-smoke \
+            -e SPLITSER_MCP_TOKEN=fixture-token-not-for-production-123456789 \
+            -e SPLITSER_MCP_HOST=splitser.example.test \
+            -e SPLITSER_MCP_IP_RANGES_FILE=/tmp/ranges.json \
+            -v "$PWD/ranges-fixture.json:/tmp/ranges.json:ro" splitser-mcp:ci
+          trap 'docker logs splitser-smoke; docker rm -f splitser-smoke' EXIT
+          for i in {1..30}; do
+            docker exec splitser-smoke test -S /run/splitser-mcp/mcp.sock && break
+            sleep 1
+          done
+          docker exec splitser-smoke /app/mcp/.venv/bin/python -c '
+          import httpx
+          transport = httpx.HTTPTransport(uds="/run/splitser-mcp/mcp.sock")
+          with httpx.Client(transport=transport, base_url="http://splitser.example.test") as c:
+              assert c.get("/mcp").status_code == 401
+              headers = {"Authorization": "Bearer fixture-token-not-for-production-123456789", "CF-Connecting-IP": "192.0.2.12", "Accept": "application/json, text/event-stream"}
+              r = c.post("/mcp", headers=headers, json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+              r.raise_for_status()
+              assert len(r.json()["result"]["tools"]) == 22
+          '
+      - name: Publish image
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$GHCR_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker tag splitser-mcp:ci ghcr.io/${{ github.repository }}:sha-${{ github.sha }}
+          docker tag splitser-mcp:ci ghcr.io/${{ github.repository }}:latest
+          docker push ghcr.io/${{ github.repository }}:sha-${{ github.sha }}
+          docker push ghcr.io/${{ github.repository }}:latest
