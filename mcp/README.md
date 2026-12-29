@@ -118,3 +118,44 @@ uv run ruff check src
 ```
 
 Repo root: [../README.md](../README.md). Agents: [../AGENTS.md](../AGENTS.md).
+
+## Private HTTP deployment
+
+The Docker image keeps all stdio tools available over stateless MCP Streamable HTTP.
+It is intended for a single owner, not a public multi-user service. Build and
+publish on ARM64 using the repository workflow; the portable Compose file does
+not publish host ports.
+
+1. Provision a private socket directory writable by container UID 10001, and
+   mount it into an HTTPS reverse proxy. Route only `/mcp` to `mcp.sock`.
+   No other service may access that directory. Cloudflare Tunnel can mount it
+   read-only and use a Unix socket origin.
+2. Download [ChatGPT connector IP ranges](https://openai.com/chatgpt-connectors.json)
+   to a local file, validate its nonempty CIDRs and refresh the file regularly.
+   Restart the container after refreshing the file. The proxy must supply the
+   genuine `CF-Connecting-IP` header; never route an untrusted proxy to the socket.
+3. Set Compose parameters `SPLITSER_SOCKET_DIR`, `SPLITSER_IP_RANGES_FILE` and
+   `SPLITSER_MCP_HOST` to the actual origin hostname (without scheme or path).
+   Set a unique random `SPLITSER_MCP_TOKEN` of at least 32 ASCII characters via
+   the deployment secret manager. Set upstream account credentials using the
+   same manager, not in Git, plugin files or chat. The server can start before
+   upstream credentials are configured; account calls won't work until then.
+4. Configure the private MCP connection with the HTTPS endpoint and the separate
+   MCP bearer credential. Test anonymous and invalid requests (401), an
+   unauthorized source address (403), and authenticated discovery through the
+   connector. Verify a read of the owner's lists before using write tools.
+5. The Docker volume persists the private session cookie. Back it up only to
+   encrypted private storage. Rotate the MCP credential and revoke the upstream
+   session if either is exposed.
+
+The API does not move real funds; write tools change shared expense records.
+Review the exact list, payer, amount, split and date before writing. Never
+retry a failed expense creation blindly. If a timeout occurs, read the list
+to determine whether the write succeeded.
+
+The HTTP smoke test uses synthetic requests and mock account data:
+
+```bash
+cd mcp
+uv run python -m unittest discover -s tests
+```
